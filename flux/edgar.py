@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 import requests
@@ -34,13 +35,25 @@ SAMPLE_COMPANIES = {
 }
 
 
+# The SEC blocks requests whose User-Agent has no contact email ("undeclared
+# automated tool"), so the fallback below includes a generic one. Set your own
+# with the SEC_USER_AGENT secret, e.g. "Flux Copilot your-name@your-email.com".
+DEFAULT_USER_AGENT = "FluxCopilot/1.0 (github.com/tyrumley15/flux-copilot) flux-copilot@example.com"
+
+
 def _headers() -> dict:
-    ua = os.environ.get("SEC_USER_AGENT", "Flux Copilot demo (set SEC_USER_AGENT)")
+    ua = os.environ.get("SEC_USER_AGENT") or DEFAULT_USER_AGENT
     return {"User-Agent": ua, "Accept-Encoding": "gzip, deflate"}
 
 
-def _get(url: str) -> requests.Response:
-    resp = requests.get(url, headers=_headers(), timeout=30)
+def _get(url: str, attempts: int = 3) -> requests.Response:
+    """GET with a few polite retries. SEC returns 403/429 when it thinks we are
+    going too fast, so we wait a little longer each time before giving up."""
+    for attempt in range(attempts):
+        resp = requests.get(url, headers=_headers(), timeout=30)
+        if resp.status_code not in (403, 429, 500, 502, 503) or attempt == attempts - 1:
+            break
+        time.sleep(1.5 * (attempt + 1))
     resp.raise_for_status()
     return resp
 
@@ -141,3 +154,10 @@ def fetch_mdna(cik: int, accession: str) -> tuple[str, str]:
     url = find_primary_document(cik, accession)
     text = html_to_text(_get(url).text)
     return extract_mdna(text), url
+
+
+def mdna_from_upload(data: bytes) -> str:
+    """MD&A from a filing the user downloaded and uploaded (.htm/.html or .txt)."""
+    raw = data.decode("utf-8", errors="ignore")
+    text = html_to_text(raw) if "<" in raw[:5000] else raw
+    return extract_mdna(text) or text

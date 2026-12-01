@@ -98,3 +98,13 @@ def test_explain_variances_with_fake_api():
     assert "<mdna>" in seen["body"]["messages"][0]["content"]
     checks = out["explanations"][0]["quote_checks"]
     assert [c["verified"] for c in checks] == [True, False]
+
+
+def test_mdna_from_uploaded_html():
+    from flux.edgar import mdna_from_upload
+    html = ("<html><body><p>Item 2. Management's Discussion and Analysis of Financial Condition 29</p>"
+            "<p>ITEM 2. MANAGEMENT'S DISCUSSION AND ANALYSIS OF FINANCIAL CONDITION</p>"
+            + "<p>Oil revenue rose on higher volumes.</p>" * 300
+            + "<p>ITEM 3. QUANTITATIVE AND QUALITATIVE DISCLOSURES ABOUT MARKET RISK</p></body></html>")
+    mdna = mdna_from_upload(html.encode())
+    assert "Oil revenue rose" in mdna and " 29" not in mdna

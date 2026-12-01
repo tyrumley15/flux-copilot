@@ -13,7 +13,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from flux.edgar import SAMPLE_COMPANIES, fetch_mdna, filing_url, load_company_facts
+from flux.edgar import SAMPLE_COMPANIES, fetch_mdna, filing_url, load_company_facts, mdna_from_upload
 from flux.explain import explain_variances
 from flux.financials import available_quarters, build_quarterly_table, quarter_label
 from flux.variance import default_dollar_threshold, flux_table
@@ -179,26 +179,52 @@ if accn:
     st.caption(f"Explanations are drafted from the MD&A of filing "
                f"[{accn}]({filing_url(cik, accn)}). Every quote is checked against the filing text.")
 
+run_key = (ticker, current, len(flagged))
+
+
+def run_claude(mdna: str, doc_url: str) -> None:
+    try:
+        with st.spinner("Claude is reading the MD&A and drafting explanations (about a minute)..."):
+            st.session_state["result"] = explain_variances(
+                company, quarter_label(current), flux, mdna, api_key=api_key)
+        st.session_state["result_key"] = run_key
+        st.session_state["doc_url"] = doc_url
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Claude step failed: {exc}")
+
+
 if flagged.empty:
     st.info("Nothing flagged at these thresholds. Lower them in the sidebar to see more.")
 elif not api_key:
     st.info("Add an Anthropic API key in the sidebar to generate explanations.")
-elif st.button(f"Explain {len(flagged)} flagged variances with Claude", type="primary"):
-    try:
-        mdna, doc_url = get_mdna(cik, accn)
-        if not mdna:
-            st.error("Could not find the MD&A section in this filing.")
-            st.stop()
-        with st.spinner("Claude is reading the MD&A and drafting explanations..."):
-            st.session_state["result"] = explain_variances(
-                company, quarter_label(current), flux, mdna, api_key=api_key)
-            st.session_state["result_key"] = (ticker, current, len(flagged))
-            st.session_state["doc_url"] = doc_url
-    except Exception as exc:  # noqa: BLE001
-        st.error(f"Something went wrong: {exc}")
+else:
+    if st.button(f"Explain {len(flagged)} flagged variances with Claude", type="primary"):
+        try:
+            mdna, doc_url = get_mdna(cik, accn)
+        except Exception as exc:  # noqa: BLE001 - SEC sometimes blocks cloud servers
+            st.session_state["sec_blocked"] = (run_key, str(exc))
+            mdna = None
+        if mdna:
+            run_claude(mdna, doc_url)
+        elif mdna == "":
+            st.session_state["sec_blocked"] = (run_key, "MD&A section not found in the filing")
+
+    # Fallback when SEC refuses the download: the user supplies the filing instead.
+    blocked = st.session_state.get("sec_blocked")
+    if blocked and blocked[0] == run_key and st.session_state.get("result_key") != run_key:
+        st.warning(
+            "SEC EDGAR didn't let this server download the filing text "
+            f"({blocked[1][:120]}). You can give it the filing yourself instead: open the "
+            f"[filing on sec.gov]({filing_url(cik, accn)}), download the main 10-Q/10-K document "
+            "(.htm), and upload it here. Or paste the MD&A section as text.")
+        upload = st.file_uploader("Upload the filing (.htm or .txt)", type=["htm", "html", "txt"])
+        pasted = st.text_area("...or paste the MD&A text", height=120)
+        if st.button("Explain using this filing", disabled=not (upload or pasted.strip())):
+            mdna = mdna_from_upload(upload.getvalue()) if upload else pasted
+            run_claude(mdna, filing_url(cik, accn))
 
 result = st.session_state.get("result")
-if result and st.session_state.get("result_key") == (ticker, current, len(flagged)):
+if result and st.session_state.get("result_key") == run_key:
     st.markdown(f"**Summary.** {result['summary']}")
     badge = {"high": "🟢 High", "medium": "🟡 Medium", "low": "🔴 Low"}
     for ex in result["explanations"]:
@@ -221,7 +247,7 @@ st.subheader("4. Export workpaper")
 buf = io.BytesIO()
 with pd.ExcelWriter(buf, engine="openpyxl") as xl:
     flux.to_excel(xl, sheet_name="Flux", index=False)
-    if result and st.session_state.get("result_key") == (ticker, current, len(flagged)):
+    if result and st.session_state.get("result_key") == run_key:
         pd.DataFrame([{
             "Line item": e["line_item"], "Explanation": e["explanation"],
             "Drivers": "; ".join(e["drivers"]), "Confidence": e["confidence"],
