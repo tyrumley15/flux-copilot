@@ -60,6 +60,9 @@ python -m pytest -q                                          # 8 tests
 - **No API key?** The flux table, chart, and export all still work. Only the AI step needs an
   [Anthropic API key](https://console.anthropic.com/). One run costs roughly 10 to 20 cents
   (estimate).
+- **Demo mode for visitors:** without a key, the app shows a saved real run for any company and
+  quarter that has a file in `sample_data/demo/` (save one with the "Download AI results (JSON)"
+  button after a live run).
 - **Offline?** FANG and ARLP ship with a saved snapshot of their SEC data in `sample_data/`.
   The AI step needs internet, though, because it downloads the filing text.
 

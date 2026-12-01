@@ -7,7 +7,9 @@ Run it with:   streamlit run app.py
 from __future__ import annotations
 
 import io
+import json
 import os
+from pathlib import Path
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -47,6 +49,16 @@ def get_data(ticker: str, use_sample: bool):
 @st.cache_data(show_spinner="Reading the MD&A section of the filing...", ttl=3600)
 def get_mdna(cik: int, accn: str):
     return fetch_mdna(cik, accn)
+
+
+DEMO_DIR = Path(__file__).parent / "sample_data" / "demo"
+DEMO_NAMES = [f.stem for f in DEMO_DIR.glob("*.json")] if DEMO_DIR.exists() else []
+
+
+def load_demo(ticker: str, period_end: str) -> dict | None:
+    """A saved real run (sample_data/demo/TICKER_YYYY-MM-DD.json), shown when there is no API key."""
+    path = DEMO_DIR / f"{ticker}_{period_end}.json"
+    return json.loads(path.read_text()) if path.exists() else None
 
 
 def money(x) -> str:
@@ -185,8 +197,12 @@ run_key = (ticker, current, len(flagged))
 def run_claude(mdna: str, doc_url: str) -> None:
     try:
         with st.spinner("Claude is reading the MD&A and drafting explanations (about a minute)..."):
-            st.session_state["result"] = explain_variances(
-                company, quarter_label(current), flux, mdna, api_key=api_key)
+            res = explain_variances(company, quarter_label(current), flux, mdna, api_key=api_key)
+        res["meta"] = {"ticker": ticker, "company": company, "period_end": current,
+                       "dollar_threshold": dollar_m * 1e6, "pct_threshold": pct_threshold,
+                       "model": "claude-opus-5-5", "doc_url": doc_url,
+                       "generated_at": pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d %H:%M UTC")}
+        st.session_state["result"] = res
         st.session_state["result_key"] = run_key
         st.session_state["doc_url"] = doc_url
     except Exception as exc:  # noqa: BLE001
@@ -196,7 +212,19 @@ def run_claude(mdna: str, doc_url: str) -> None:
 if flagged.empty:
     st.info("Nothing flagged at these thresholds. Lower them in the sidebar to see more.")
 elif not api_key:
-    st.info("Add an Anthropic API key in the sidebar to generate explanations.")
+    demo = load_demo(ticker, current)
+    if demo:
+        m = demo["meta"]
+        st.info(f"**Demo mode:** showing a saved, real Claude run from {m['generated_at']} "
+                f"(flag thresholds {money(m['dollar_threshold'])} and {m['pct_threshold']:.0%}). "
+                "Add an Anthropic API key in the sidebar to run it live on any company and quarter.")
+        st.session_state["result"] = demo
+        st.session_state["result_key"] = run_key
+        st.session_state["doc_url"] = m.get("doc_url")
+    else:
+        st.info("Add an Anthropic API key in the sidebar to generate explanations. "
+                "Saved demo runs: " + ", ".join(sorted(DEMO_NAMES)) if DEMO_NAMES else
+                "Add an Anthropic API key in the sidebar to generate explanations.")
 else:
     if st.button(f"Explain {len(flagged)} flagged variances with Claude", type="primary"):
         try:
@@ -241,6 +269,9 @@ if result and st.session_state.get("result_key") == run_key:
             st.markdown(f"**Suggested follow-up:** {ex['follow_up']}")
     st.caption(f"Model: claude-opus-5-5 · tokens in/out: {result['usage']['input_tokens']:,} / "
                f"{result['usage']['output_tokens']:,} · [Source document]({st.session_state.get('doc_url')})")
+    st.download_button("Download AI results (JSON)", json.dumps(result, indent=2),
+                       file_name=f"{ticker}_{current}.json", mime="application/json",
+                       help="Save this run. Files in sample_data/demo/ are shown to visitors without a key.")
 
 # ---------------------------------------------------------------- export
 st.subheader("4. Export workpaper")
